@@ -1,0 +1,439 @@
+// Shinka — запись и электронная очередь для шиномонтажей.
+// SQLite для демо; схема совместима с PostgreSQL (смена provider + миграция).
+// Деньги — целые тенге (Int). Время — UTC; у точки свой часовой пояс.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+// ───────────────────────── Перечисления ─────────────────────────
+
+enum PointMode {
+  OPEN // принимает записи
+  FULL // запись на сегодня закрыта («мест нет»)
+  CLOSED // точка закрыта (сообщение для клиентов)
+}
+
+enum PostStatus {
+  ACTIVE
+  PAUSED
+  OFF
+}
+
+enum VehicleType {
+  CAR
+  CROSSOVER
+  SUV
+  MINIVAN
+  TRUCK
+}
+
+enum PlateKind {
+  KZ
+  OTHER
+}
+
+enum PriceUnit {
+  SET // за комплект
+  WHEEL // за колесо
+  ITEM // за штуку/работу
+}
+
+enum TicketStatus {
+  BOOKED
+  ARRIVED
+  CALLED
+  IN_SERVICE
+  DONE
+  CANCELLED
+  NO_SHOW
+}
+
+enum TicketSource {
+  ONLINE // клиент записался сам
+  STAFF // записал администратор/менеджер (звонок, подъехал без записи)
+}
+
+enum TicketItemKind {
+  PLANNED // выбрано при записи
+  ACTUAL // фактически выполнено (мастер при завершении)
+}
+
+enum StaffRole {
+  OWNER
+  ADMIN
+  MASTER
+}
+
+enum Season {
+  SUMMER
+  WINTER
+}
+
+enum StorageStatus {
+  STORED
+  RELEASED
+}
+
+enum Actor {
+  CLIENT
+  STAFF
+  SYSTEM
+}
+
+enum Locale {
+  ru
+  kk
+}
+
+// ───────────────────────── Организация и точки ─────────────────────────
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  plan      String   @default("START") // START | BUSINESS | NETWORK
+  createdAt DateTime @default(now())
+
+  points   Point[]
+  staff    Staff[]
+  clients  Client[]
+  vehicles Vehicle[]
+}
+
+model Point {
+  id    String       @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  slug  String       @unique
+
+  name      String
+  nameKk    String?
+  address   String
+  addressKk String?
+  city      String
+  lat       Float?
+  lng       Float?
+  timezone  String  @default("Asia/Almaty")
+  phone     String?
+  whatsapp  String?
+  telegram  String?
+  twoGisUrl String?
+
+  // Брендинг
+  logoUrl     String?
+  brandColor  String  @default("#F5B700")
+  accentColor String  @default("#111111")
+
+  // Расписание: { "0": null, "1": {"open":"09:00","close":"21:00"}, ... } (0 = вс)
+  workingHours Json
+
+  // Правила записи и очереди
+  slotStepMinutes   Int     @default(30)
+  minLeadMinutes    Int     @default(30) // минимум до начала онлайн-записи
+  bookingDaysAhead  Int     @default(14)
+  callAheadMinutes  Int     @default(10) // можно вызвать за N мин до записи
+  noShowMinutes     Int     @default(10) // талон сгорает через N мин после вызова
+  lateMinutes       Int     @default(20) // запись сгорает, если клиент не приехал
+  deviceTicketLimit Int     @default(2)
+  numberResetTime   String  @default("00:00") // сброс нумерации талонов
+  skipAheadMax      Int     @default(2)
+  geoCheck          Boolean @default(false)
+  geoRadiusM        Int     @default(500)
+
+  mode          PointMode @default(OPEN)
+  closedMessage String?
+  defaultLocale Locale    @default(ru)
+
+  // Версия состояния очереди: растёт при каждом изменении (real-time + защита от гонок)
+  queueVersion Int @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  posts    Post[]
+  services Service[]
+  tickets  Ticket[]
+  counters DayCounter[]
+  staff    Staff[]
+  storage  TireStorage[]
+  events   Event[]
+}
+
+model Post {
+  id      String     @id @default(cuid())
+  pointId String
+  point   Point      @relation(fields: [pointId], references: [id], onDelete: Cascade)
+  number  Int
+  name    String? // «Пост 1», «Грузовой»
+  status  PostStatus @default(ACTIVE)
+
+  pauseReason   String?
+  pausedUntil   DateTime?
+  acceptsOnline Boolean   @default(true) // доступен для онлайн-записи
+  pinHash       String? // PIN планшета мастера
+
+  tickets Ticket[]
+  shifts  Shift[]
+
+  @@unique([pointId, number])
+}
+
+// ───────────────────────── Услуги и прайс ─────────────────────────
+
+model Service {
+  id          String    @id @default(cuid())
+  pointId     String
+  point       Point     @relation(fields: [pointId], references: [id], onDelete: Cascade)
+  code        String // seasonal_own, seasonal_rims, puncture, balancing, rim_repair, storage, other
+  nameRu      String
+  nameKk      String
+  descRu      String?
+  descKk      String?
+  unit        PriceUnit @default(SET)
+  defaultQty  Int       @default(1)
+  baseMinutes Int
+  isBookable  Boolean   @default(true) // показывать клиенту при записи
+  active      Boolean   @default(true)
+  sort        Int       @default(0)
+
+  rules PriceRule[]
+  items TicketItem[]
+
+  @@unique([pointId, code])
+}
+
+/// Цена и норма времени. Самое точное подходящее правило побеждает
+/// (тип авто + узкий диапазон радиусов > только радиус > общее).
+model PriceRule {
+  id          String       @id @default(cuid())
+  serviceId   String
+  service     Service      @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  vehicleType VehicleType?
+  radiusFrom  Int?
+  radiusTo    Int?
+  price       Int // ₸ за единицу
+  minutes     Int? // мин за единицу; null → baseMinutes
+  priority    Int          @default(0)
+
+  @@index([serviceId])
+}
+
+// ───────────────────────── Клиенты и машины ─────────────────────────
+
+model Client {
+  id             String       @id @default(cuid())
+  orgId          String
+  org            Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  phone          String? // E.164: +77011234567
+  name           String?
+  locale         Locale       @default(ru)
+  telegramChatId String?
+  notes          String?
+  createdAt      DateTime     @default(now())
+
+  vehicles Vehicle[]
+  tickets  Ticket[]
+  storage  TireStorage[]
+
+  @@unique([orgId, phone])
+}
+
+model Vehicle {
+  id           String       @id @default(cuid())
+  orgId        String
+  org          Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clientId     String?
+  client       Client?      @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  plate        String // канонический: 123ABC02
+  plateDisplay String // 123 ABC 02
+  plateKind    PlateKind    @default(KZ)
+  make         String?
+  vehicleType  VehicleType  @default(CAR)
+  radius       Int?
+  createdAt    DateTime     @default(now())
+
+  tickets Ticket[]
+  storage TireStorage[]
+
+  @@unique([orgId, plate])
+}
+
+// ───────────────────────── Записи (талоны) ─────────────────────────
+
+/// Талон = запись на конкретное время. Номер простой (1, 2, 3…),
+/// сбрасывается каждые рабочие сутки точки (numberResetTime).
+model Ticket {
+  id         String       @id @default(cuid())
+  pointId    String
+  point      Point        @relation(fields: [pointId], references: [id], onDelete: Cascade)
+  serviceDay String // "2026-12-01" — рабочие сутки точки, к ним привязан номер
+  number     Int
+  token      String       @unique // секрет ссылки «Мой талон»
+  deviceId   String?
+  source     TicketSource @default(ONLINE)
+  status     TicketStatus @default(BOOKED)
+
+  scheduledAt    DateTime // время записи
+  sortAt         DateTime // ключ порядка очереди (сдвигается при «пропустить вперёд»)
+  plannedMinutes Int
+
+  // Машина (снимок на момент записи — история не меняется при правке Vehicle)
+  vehicleId    String
+  vehicle      Vehicle     @relation(fields: [vehicleId], references: [id])
+  clientId     String?
+  client       Client?     @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  plate        String
+  plateDisplay String
+  make         String?
+  vehicleType  VehicleType
+  radius       Int?
+  phone        String?
+  note         String? // «другое — опишу мастеру»
+
+  postId String?
+  post   Post?   @relation(fields: [postId], references: [id], onDelete: SetNull)
+
+  away        Boolean @default(false) // «я отъехал»
+  notifyAhead Int? // предупредить за N машин
+  skipCount   Int     @default(0)
+  callCount   Int     @default(0)
+
+  estimatedTotal Int // ₸ по прайсу при записи
+  totalAmount    Int? // ₸ фактически
+
+  createdAt  DateTime  @default(now())
+  arrivedAt  DateTime?
+  calledAt   DateTime?
+  startedAt  DateTime?
+  finishedAt DateTime?
+  closedAt   DateTime? // отмена / неявка
+
+  rating   Int?
+  feedback String?
+
+  items  TicketItem[]
+  events Event[]
+  pushes PushSubscription[]
+
+  @@unique([pointId, serviceDay, number])
+  @@index([pointId, serviceDay, status])
+  @@index([pointId, plate, status])
+  @@index([deviceId])
+}
+
+model TicketItem {
+  id        String         @id @default(cuid())
+  ticketId  String
+  ticket    Ticket         @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  serviceId String
+  service   Service        @relation(fields: [serviceId], references: [id])
+  kind      TicketItemKind @default(PLANNED)
+  qty       Int            @default(1)
+  unitPrice Int
+  price     Int
+  minutes   Int
+
+  @@index([ticketId])
+}
+
+/// Атомарная выдача номеров талонов в пределах рабочих суток.
+model DayCounter {
+  pointId    String
+  point      Point  @relation(fields: [pointId], references: [id], onDelete: Cascade)
+  serviceDay String
+  last       Int    @default(0)
+
+  @@id([pointId, serviceDay])
+}
+
+// ───────────────────────── Персонал ─────────────────────────
+
+model Staff {
+  id           String       @id @default(cuid())
+  orgId        String
+  org          Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  pointId      String? // null — доступ ко всем точкам организации
+  point        Point?       @relation(fields: [pointId], references: [id], onDelete: SetNull)
+  name         String
+  phone        String?
+  role         StaffRole
+  passwordHash String?
+  pinHash      String?
+  active       Boolean      @default(true)
+  createdAt    DateTime     @default(now())
+
+  shifts Shift[]
+  events Event[]
+
+  @@unique([orgId, phone])
+}
+
+model Shift {
+  id      String    @id @default(cuid())
+  staffId String
+  staff   Staff     @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  postId  String?
+  post    Post?     @relation(fields: [postId], references: [id], onDelete: SetNull)
+  startAt DateTime
+  endAt   DateTime?
+}
+
+// ───────────────────────── Хранение шин ─────────────────────────
+
+model TireStorage {
+  id         String        @id @default(cuid())
+  pointId    String
+  point      Point         @relation(fields: [pointId], references: [id], onDelete: Cascade)
+  clientId   String
+  client     Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  vehicleId  String?
+  vehicle    Vehicle?      @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+  slot       String // место на складе: «B-12»
+  season     Season // какие шины лежат
+  qty        Int           @default(4)
+  radius     Int?
+  brand      String?
+  withRims   Boolean       @default(false)
+  price      Int // ₸ за сезон
+  status     StorageStatus @default(STORED)
+  receivedAt DateTime
+  dueAt      DateTime // когда напомнить забрать
+  releasedAt DateTime?
+
+  @@index([pointId, status])
+}
+
+// ───────────────────────── Уведомления и журнал ─────────────────────────
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  ticketId  String?
+  ticket    Ticket?  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  keys      Json
+  createdAt DateTime @default(now())
+}
+
+/// Журнал всех действий: аудит + источник данных для аналитики.
+model Event {
+  id        String   @id @default(cuid())
+  pointId   String
+  point     Point    @relation(fields: [pointId], references: [id], onDelete: Cascade)
+  ticketId  String?
+  ticket    Ticket?  @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+  postId    String?
+  staffId   String?
+  staff     Staff?   @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  actor     Actor
+  type      String // TICKET_CREATED, ARRIVED, CALLED, RECALLED, STARTED, DONE, NO_SHOW, CANCELLED, DEFERRED, POST_PAUSED…
+  payload   Json?
+  createdAt DateTime @default(now())
+
+  @@index([pointId, createdAt])
+  @@index([ticketId])
+}

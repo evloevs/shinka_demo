@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+/*
+ * Базовые токены продукта Shinka. Цвета конкретной точки (brandColor)
+ * подставляются на её страницах через CSS-переменную --brand.
+ */
+:root {
+  --brand: #ffc400;
+  --ink: #0e0e10;
+  --surface: #ffffff;
+}
+
+@theme inline {
+  --color-brand: var(--brand);
+  --color-ink: var(--ink);
+  --color-surface: var(--surface);
+  --font-sans: var(--font-sans);
+  --font-display: var(--font-display);
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  text-size-adjust: 100%;
+}
+
+body {
+  background: var(--ink);
+  color: #fff;
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-feature-settings: "tnum" 1; /* цифры одинаковой ширины — время и номера не «прыгают» */
+}
