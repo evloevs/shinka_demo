@@ -24,6 +24,33 @@ npm run dev          # http://localhost:3000
 **Демо-доступы:** владелец `+7 701 000 00 01` / `demo1234`, PIN мастера `1111`.
 Демо-точки: `raiymbek` (Алматы, 3 поста), `tyrepro-astana` (Астана, 4 поста).
 
+## Что можно посмотреть (этап 2)
+
+| Адрес | Что это |
+|---|---|
+| `/q/raiymbek` | страница точки: загрузка прямо сейчас, ближайшее время, «Записаться» |
+| `/q/raiymbek/book` | запись: госномер РК с маской, марка, тип авто, радиус, услуги с ценой, время, телефон |
+| `/q/raiymbek/t/<token>` | «Мой талон»: номер, позиция и время в реальном времени, шкала очереди, вызов на пост со звуком и вибрацией |
+
+Повторное открытие `/q/<slug>` с того же телефона показывает активный талон. Один активный талон на госномер,
+лимит записей с одного устройства.
+
+Экран мастера появится на этапе 3; уже сейчас его действия доступны через API (вход по PIN `1111`):
+
+```bash
+curl -c staff.txt -X POST -H 'content-type: application/json' \
+  -d '{"slug":"raiymbek","pin":"1111"}' http://localhost:3000/api/v1/staff/login
+curl -b staff.txt -X POST http://localhost:3000/api/v1/staff/posts/<postId>/call-next
+```
+
+## Real-time
+
+Server-Sent Events: `GET /api/v1/points/<slug>/stream` присылает событие `queue` с новой версией очереди при
+каждом изменении; клиент перезапрашивает только свои данные. Пинг каждые 20 с; если события не приходят —
+клиент переходит на опрос раз в 10 с. Шина событий (`src/server/realtime/bus.ts`) сейчас в памяти процесса,
+для нескольких инстансов заменяется на Redis/Postgres NOTIFY. Нужен постоянно работающий Node-процесс
+(VPS, Railway, Fly), а не serverless.
+
 ## Стек
 
 Next.js 16 (App Router, Cache Components) · TypeScript · Tailwind CSS 4 · Prisma 7 (SQLite → PostgreSQL) · next-intl (RU / ҚАЗ) · Vitest.

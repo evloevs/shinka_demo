@@ -3,6 +3,8 @@ import { Suspense } from "react";
 import { getTranslations, setRequestLocale } from "next-intl/server";
 import { localHm } from "@/core";
 import { LocaleSwitcher } from "@/components/locale-switcher";
+import { Link } from "@/i18n/navigation";
+import { onColor } from "@/lib/format";
 import { db } from "@/server/db";
 import { loadPointQueue } from "@/server/queue/snapshot";
 
@@ -78,6 +80,13 @@ async function Points() {
                 }
               />
             </dl>
+            <Link
+              href={`/q/${point.slug}`}
+              className="flex h-14 items-center justify-center rounded-2xl font-bold"
+              style={{ background: point.brandColor, color: onColor(point.brandColor) }}
+            >
+              {t("home.open")} →
+            </Link>
             <p className="rounded-2xl bg-black/5 px-4 py-3 text-sm">
               {t("home.nextFree")}: <b>{summary.nextSlot ?? t("home.closed")}</b>
               <span className="text-black/50"> · {localHm(new Date(), point.timezone)} {point.timezone}</span>

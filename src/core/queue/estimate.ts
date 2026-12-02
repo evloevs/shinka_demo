@@ -17,6 +17,8 @@ export interface EstimateOptions extends DispatchOptions {
   walkUpMinutes: number;
   /** Шаг округления диапазона. */
   roundToMinutes: number;
+  /** Максимальный разброс в каждую сторону, мин (при длинной очереди ±40% — слишком широко). */
+  maxSpreadMinutes: number;
   /** Принудительный коэффициент скорости (иначе считается по сегодняшним DONE). */
   speed?: number;
 }
@@ -26,6 +28,7 @@ export const DEFAULT_ESTIMATE: EstimateOptions = {
   minRemainingMinutes: 3,
   walkUpMinutes: 3,
   roundToMinutes: 5,
+  maxSpreadMinutes: 30,
 };
 
 export interface TicketEstimate {
@@ -156,11 +159,11 @@ export function estimateQueue(
 
     const ahead = aheadOf.get(ticket.id)!;
     const wait = Math.max(0, diffMinutes(startAt, now));
-    const u = uncertainty(ahead);
-    let fromAt = addMinutes(startAt, -wait * u);
+    const spread = Math.min(wait * uncertainty(ahead), opts.maxSpreadMinutes);
+    let fromAt = addMinutes(startAt, -spread);
     if (fromAt < from) fromAt = from;
     const startFrom = floorTo(fromAt, opts.roundToMinutes);
-    let startTo = ceilTo(addMinutes(startAt, wait * u), opts.roundToMinutes);
+    let startTo = ceilTo(addMinutes(startAt, spread), opts.roundToMinutes);
     if (startTo.getTime() - startFrom.getTime() < opts.roundToMinutes * 60000) {
       startTo = addMinutes(startFrom, opts.roundToMinutes);
     }

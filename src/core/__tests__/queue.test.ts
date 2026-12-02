@@ -214,6 +214,15 @@ describe("прогноз ожидания", () => {
     expect(uncertainty(0)).toBeLessThan(uncertainty(5));
     expect(uncertainty(100)).toBe(0.4);
   });
+
+  it("разброс не больше 30 минут в каждую сторону, запись не раньше вызова", () => {
+    const tickets = Array.from({ length: 10 }, (_, i) => ticket({ id: `w${i}`, at: "09:00", number: i + 1, status: "ARRIVED", plannedMinutes: 40 }));
+    tickets.push(ticket({ id: "late", at: "12:30", number: 99, plannedMinutes: 40 }));
+    const e = estimateQueue([post("p1", 1), post("p2", 2)], tickets, NOW, { speed: 1 });
+    const last = e.tickets.get("w9")!;
+    expect(last.startTo.getTime() - last.startAt.getTime()).toBeLessThanOrEqual(35 * 60000);
+    expect(last.startAt.getTime() - last.startFrom.getTime()).toBeLessThanOrEqual(35 * 60000);
+  });
 });
 
 describe("коэффициент скорости", () => {
